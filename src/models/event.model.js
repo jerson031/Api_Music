@@ -1,0 +1,102 @@
+// src/models/event.model.js
+const mongoose = require('mongoose');
+
+// Punto GeoJSON para búsquedas geoespaciales ($geoNear con índice 2dsphere)
+const pointSchema = new mongoose.Schema({
+  type: { type: String, enum: ['Point'], required: true },
+  coordinates: { type: [Number], required: true }, // [lng, lat]
+}, { _id: false });
+
+const eventSchema = new mongoose.Schema({
+  artistId: {
+    type: String,
+    required: true, // Firebase UID del artista
+  },
+  artistName: {
+    type: String,
+    required: true,
+  },
+  name: {
+    type: String,
+    required: true,
+  },
+  eventType: {
+    type: String,
+    required: true,
+  },
+  musicType: {
+    type: String,
+    required: true,
+  },
+  date: {
+    type: Date,
+    required: true,
+  },
+  location: {
+    address: String,
+    lat: Number,
+    lng: Number,
+  },
+  // Copia de location en formato GeoJSON (se completa sola al guardar)
+  geo: {
+    type: pointSchema,
+    default: undefined,
+  },
+  isFree: {
+    type: Boolean,
+    default: true,
+  },
+  price: {
+    type: Number,
+    default: 0,
+  },
+  endDate: {
+    type: Date,
+    default: null, // opcional
+  },
+  ageRestriction: String,
+  dressCode: String,
+  description: String,
+  
+  flyer: {
+    type: String,  // ← base64
+    default: null,
+  },
+
+  status: {
+    type: String,
+    enum: ['active', 'finished', 'cancelled'],
+    default: 'active',
+  },
+  ticketsSold: {
+    type: Number,
+    default: 0,
+  },
+  // "Asistiré": uids de quienes asistirán (no se envía en las respuestas) y su conteo
+  attendees: {
+    type: [String],
+    default: [],
+    select: false,
+  },
+  attendeesCount: {
+    type: Number,
+    default: 0,
+  },
+  createdAt: {
+    type: Date,
+    default: Date.now,
+  },
+});
+
+eventSchema.pre('validate', function () {
+  const { lat, lng } = this.location || {};
+  if (Number.isFinite(lat) && Number.isFinite(lng)) {
+    this.geo = { type: 'Point', coordinates: [lng, lat] };
+  }
+});
+
+eventSchema.index({ geo: '2dsphere' });
+eventSchema.index({ status: 1, date: 1 });
+eventSchema.index({ artistId: 1, createdAt: -1 });
+
+module.exports = mongoose.model('Event', eventSchema);

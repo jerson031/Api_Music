@@ -1,0 +1,12 @@
+# Dependencias
+node_modules/
+
+# Secretos: NUNCA subir
+.env
+.env.*
+src/config/serviceAccount.json
+serviceAccount*.json
+*firebase-adminsdk*.json
+
+# Respaldos locales
+_respaldo*/

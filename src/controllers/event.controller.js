@@ -1,0 +1,339 @@
+// src/controllers/event.controller.js
+const Event = require('../models/event.model');
+
+const mongoose = require('mongoose');
+const { reverseGeocode } = require('../utils/geocode');
+
+// Si el evento no tiene hora de término, se considera terminado estas horas después de empezar
+// (antes se finalizaba justo a la hora de inicio y desaparecía del mapa mientras ocurría).
+const DEFAULT_DURATION_HOURS = 6;
+
+// ── Helper: marcar como finished los eventos cuya fecha ya pasó ──────────────
+// Se ejecuta como máximo una vez por minuto (antes corría en cada GET).
+let lastExpireRun = 0;
+const EXPIRE_INTERVAL_MS = 60_000;
+
+const expireOldEvents = async (force = false) => {
+  if (!force && Date.now() - lastExpireRun < EXPIRE_INTERVAL_MS) return;
+  lastExpireRun = Date.now();
+  const now = new Date();
+  const defaultCutoff = new Date(now.getTime() - DEFAULT_DURATION_HOURS * 3600 * 1000);
+  await Event.updateMany(
+    {
+      status: 'active',
+      $or: [
+        { endDate: { $lt: now, $ne: null } },          // tiene endDate y ya pasó
+        { endDate: null, date: { $lt: defaultCutoff } }, // sin endDate: inicio + duración por defecto
+      ],
+    },
+    { status: 'finished' }
+  );
+};
+
+// ── Validación de datos del evento ───────────────────────────────────────────
+const MAX_FLYER_CHARS = 4_000_000; // ~3 MB en base64
+
+const cleanStr = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+const validateEventInput = (body) => {
+  const errors = [];
+  const name = cleanStr(body.name, 100);
+  const eventType = cleanStr(body.eventType, 50);
+  const musicType = cleanStr(body.musicType, 50);
+  if (!name) errors.push('El nombre es obligatorio');
+  if (!eventType) errors.push('El tipo de evento es obligatorio');
+  if (!musicType) errors.push('El tipo de música es obligatorio');
+
+  const date = new Date(body.date);
+  const now = Date.now();
+  if (isNaN(date)) {
+    errors.push('Fecha de inicio inválida');
+  } else {
+    if (date.getTime() < now - 24 * 3600 * 1000) errors.push('La fecha de inicio ya pasó');
+    if (date.getTime() > now + 366 * 24 * 3600 * 1000) errors.push('La fecha es demasiado lejana');
+  }
+
+  let endDate = null;
+  if (body.endDate) {
+    endDate = new Date(body.endDate);
+    if (isNaN(endDate)) errors.push('Fecha de término inválida');
+    else if (!isNaN(date) && endDate <= date) errors.push('La hora de término debe ser posterior al inicio');
+  }
+
+  const lat = Number(body.location?.lat);
+  const lng = Number(body.location?.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) {
+    errors.push('Ubicación inválida');
+  }
+
+  const isFree = body.isFree !== false;
+  let price = isFree ? 0 : Number(body.price);
+  if (!isFree && (!Number.isFinite(price) || price < 0 || price > 10_000_000)) {
+    errors.push('Precio inválido');
+  }
+
+  let flyer = null;
+  if (body.flyer) {
+    if (typeof body.flyer !== 'string' || body.flyer.length > MAX_FLYER_CHARS) {
+      errors.push('El flyer es demasiado grande');
+    } else {
+      flyer = body.flyer;
+    }
+  }
+
+  return {
+    errors,
+    data: {
+      name, eventType, musicType, date, endDate,
+      location: { address: cleanStr(body.location?.address, 200), lat, lng },
+      isFree, price: isFree ? 0 : price,
+      ageRestriction: cleanStr(body.ageRestriction, 50),
+      dressCode: cleanStr(body.dressCode, 50),
+      description: cleanStr(body.description, 1000),
+      flyer,
+    },
+  };
+};
+
+// Crear evento (solo artistas: requireRole('artist') deja el usuario en req.dbUser)
+const createEvent = async (req, res) => {
+  try {
+    // ── Verificar si ya tiene un evento activo ────────────────────────────
+    await expireOldEvents(true);
+    const existing = await Event.findOne({
+      artistId: req.user.uid,
+      status: 'active',
+    });
+
+    if (existing) {
+      return res.status(400).json({
+        success: false,
+        message: 'Ya tienes un evento activo. Finalízalo antes de crear uno nuevo.',
+      });
+    }
+
+    const { errors, data } = validateEventInput(req.body);
+    if (errors.length) {
+      return res.status(400).json({ success: false, message: errors.join('. ') });
+    }
+
+    // Dirección: una sola consulta a Google, aquí en el servidor, al crear el evento.
+    if (!data.location.address) {
+      data.location.address = await reverseGeocode(data.location.lat, data.location.lng);
+    }
+
+    const event = await Event.create({
+      ...data,
+      artistId: req.user.uid,
+      artistName: req.dbUser?.artisticName || req.dbUser?.name || req.user.name || 'Artista',
+    });
+
+    res.status(201).json({ success: true, event });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Obtener todos los eventos activos
+const getActiveEvents = async (req, res) => {
+  try {
+    await expireOldEvents();
+
+    // Sin flyer: es pesado y el mapa no lo necesita (el detalle lo pide por id)
+    const events = await Event.find({ status: 'active' })
+      .select('-flyer -geo')
+      .sort({ date: 1 })
+      .lean();
+
+    res.status(200).json({ success: true, events });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Obtener eventos por artista
+const getArtistEvents = async (req, res) => {
+  try {
+    await expireOldEvents();
+
+    const events = await Event.find({ artistId: req.user.uid })
+      .select('-flyer -geo')
+      .sort({ createdAt: -1 })
+      .lean();
+
+    res.status(200).json({ success: true, events });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Obtener evento por id
+const getEventById = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Evento inválido' });
+    }
+    const event = await Event.findById(req.params.id);
+    if (!event) {
+      return res.status(404).json({ success: false, message: 'Evento no encontrado' });
+    }
+    res.status(200).json({ success: true, event });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Finalizar evento manualmente (artista)
+const finishEvent = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Evento inválido' });
+    }
+    const event = await Event.findOneAndUpdate(
+      { _id: req.params.id, artistId: req.user.uid },
+      { status: 'finished' },
+      { new: true }
+    );
+    if (!event) {
+      return res.status(404).json({ success: false, message: 'Evento no encontrado' });
+    }
+    res.status(200).json({ success: true, event });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Obtener eventos cercanos por ubicación
+const getNearbyEvents = async (req, res) => {
+  try {
+    const lat = parseFloat(req.query.lat);
+    const lng = parseFloat(req.query.lng);
+    const radiusInKm = Math.min(Math.max(parseFloat(req.query.radius) || 5, 0.1), 100);
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Se requieren lat y lng'
+      });
+    }
+
+    await expireOldEvents();
+
+
+    // Búsqueda geoespacial en MongoDB (índice 2dsphere), ordenada por distancia.
+    // Si el índice aún no existe, se usa el cálculo anterior en JavaScript.
+    let nearbyEvents;
+    try {
+      nearbyEvents = await Event.aggregate([
+        {
+          $geoNear: {
+            near: { type: 'Point', coordinates: [lng, lat] },
+            distanceField: 'distanceMeters',
+            maxDistance: radiusInKm * 1000,
+            spherical: true,
+            query: { status: 'active' },
+          },
+        },
+        { $project: { flyer: 0, geo: 0, attendees: 0 } },
+        { $limit: 200 },
+      ]);
+    } catch (geoError) {
+      console.warn('geoNear no disponible, usando cálculo manual:', geoError.message);
+      const events = await Event.find({
+        status: 'active',
+        'location.lat': { $exists: true },
+        'location.lng': { $exists: true },
+      }).select('-flyer -geo').lean();
+
+      nearbyEvents = events
+        .map((event) => ({
+          ...event,
+          distanceMeters: getDistanceKm(lat, lng, event.location.lat, event.location.lng) * 1000,
+        }))
+        .filter((event) => event.distanceMeters <= radiusInKm * 1000)
+        .sort((x, y) => x.distanceMeters - y.distanceMeters);
+    }
+
+    res.status(200).json({ success: true, events: nearbyEvents });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Fórmula Haversine para calcular distancia entre 2 coordenadas
+const getDistanceKm = (lat1, lng1, lat2, lng2) => {
+  const R = 6371;
+  const dLat = (lat2 - lat1) * Math.PI / 180;
+  const dLng = (lng2 - lng1) * Math.PI / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(lat1 * Math.PI / 180) *
+    Math.cos(lat2 * Math.PI / 180) *
+    Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return R * c;
+};
+
+// ── Asistiré ──────────────────────────────────────────────────────────────────
+// Estado de asistencia del usuario actual
+const getAttendance = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Evento inválido' });
+    }
+    const event = await Event.findById(req.params.id).select('+attendees attendeesCount');
+    if (!event) {
+      return res.status(404).json({ success: false, message: 'Evento no encontrado' });
+    }
+    res.status(200).json({
+      success: true,
+      going: event.attendees.includes(req.user.uid),
+      count: event.attendeesCount,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Marca / desmarca "Asistiré" (operaciones atómicas, sin duplicados)
+const toggleAttendance = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const uid = req.user.uid;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Evento inválido' });
+    }
+
+    // Intentar marcar (solo eventos activos)
+    let event = await Event.findOneAndUpdate(
+      { _id: id, status: 'active', attendees: { $ne: uid } },
+      { $addToSet: { attendees: uid }, $inc: { attendeesCount: 1 } },
+      { new: true }
+    );
+    let going = true;
+
+    // Si ya estaba marcado, desmarcar
+    if (!event) {
+      event = await Event.findOneAndUpdate(
+        { _id: id, attendees: uid },
+        { $pull: { attendees: uid }, $inc: { attendeesCount: -1 } },
+        { new: true }
+      );
+      going = false;
+    }
+
+    if (!event) {
+      return res.status(404).json({ success: false, message: 'El evento no existe o ya finalizó' });
+    }
+    res.status(200).json({ success: true, going, count: event.attendeesCount });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+module.exports = {
+  createEvent, getActiveEvents,
+  getArtistEvents, getEventById,
+  finishEvent, getNearbyEvents,
+  getAttendance, toggleAttendance,
+};
