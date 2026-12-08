@@ -4,11 +4,15 @@
 const reverseGeocode = async (lat, lng) => {
   try {
     const key = process.env.GOOGLE_MAPS_API_KEY;
-    if (!key) return '';
+    if (!key) {
+      console.warn('Geocoding: falta GOOGLE_MAPS_API_KEY en las variables de entorno');
+      return '';
+    }
     const url = `https://maps.googleapis.com/maps/api/geocode/json?latlng=${lat},${lng}&key=${key}&language=es`;
     const response = await fetch(url, { signal: AbortSignal.timeout(4000) });
     const data = await response.json();
     if (data.status !== 'OK' || !data.results?.length) {
+      // REQUEST_DENIED = clave inválida, restringida o sin la Geocoding API habilitada
       console.warn('Geocoding sin resultado:', data.status, data.error_message || '');
       return '';
     }

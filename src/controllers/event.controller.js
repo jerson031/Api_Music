@@ -177,6 +177,18 @@ const getEventById = async (req, res) => {
     if (!event) {
       return res.status(404).json({ success: false, message: 'Evento no encontrado' });
     }
+
+    // Spec 002 CA-05: si el evento quedó sin dirección (Google falló al crearlo),
+    // se intenta de nuevo al abrir el detalle y se guarda para la próxima vez.
+    const { lat, lng, address } = event.location || {};
+    if (!address && Number.isFinite(lat) && Number.isFinite(lng)) {
+      const found = await reverseGeocode(lat, lng);
+      if (found) {
+        event.location.address = found;
+        await Event.updateOne({ _id: event._id }, { 'location.address': found });
+      }
+    }
+
     res.status(200).json({ success: true, event });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -281,7 +293,7 @@ const getAttendance = async (req, res) => {
     if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
       return res.status(400).json({ success: false, message: 'Evento inválido' });
     }
-    const event = await Event.findById(req.params.id).select('+attendees attendeesCount');
+    const event = await Event.findById(req.params.id).select('+attendees attendeesCount artistId');
     if (!event) {
       return res.status(404).json({ success: false, message: 'Evento no encontrado' });
     }
@@ -289,6 +301,7 @@ const getAttendance = async (req, res) => {
       success: true,
       going: event.attendees.includes(req.user.uid),
       count: event.attendeesCount,
+      isOwner: event.artistId === req.user.uid,
     });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -302,6 +315,15 @@ const toggleAttendance = async (req, res) => {
     const uid = req.user.uid;
     if (!mongoose.Types.ObjectId.isValid(id)) {
       return res.status(400).json({ success: false, message: 'Evento inválido' });
+    }
+
+    // Spec 005 CA-11: el artista no puede marcar asistencia a su propio evento
+    const target = await Event.findById(id).select('artistId');
+    if (!target) {
+      return res.status(404).json({ success: false, message: 'Evento no encontrado' });
+    }
+    if (target.artistId === uid) {
+      return res.status(400).json({ success: false, message: 'No puedes marcar asistencia a tu propio evento' });
     }
 
     // Intentar marcar (solo eventos activos)
