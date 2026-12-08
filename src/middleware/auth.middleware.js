@@ -57,4 +57,21 @@ const requireRole = (...roles) => async (req, res, next) => {
   }
 };
 
-module.exports = { verifyToken, requireRole };
+// Spec 008: exige un perfil de artista activo (según la BD). Deja el usuario en req.dbUser.
+const requireArtist = async (req, res, next) => {
+  try {
+    const user = await User.findOne({ uid: req.user.uid });
+    if (!user) {
+      return res.status(403).json({ success: false, message: 'Usuario no registrado' });
+    }
+    if (!user.isArtist) {
+      return res.status(403).json({ success: false, message: 'Necesitas un perfil de artista para esta acción' });
+    }
+    req.dbUser = user;
+    next();
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+module.exports = { verifyToken, requireRole, requireArtist };

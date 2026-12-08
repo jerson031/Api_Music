@@ -23,11 +23,11 @@ const addComment = async (req, res) => {
       return res.status(404).json({ success: false, message: 'Evento no encontrado' });
     }
 
-    const dbUser = await User.findOne({ uid: req.user.uid }).select('name artisticName');
+    const dbUser = await User.findOne({ uid: req.user.uid }).select('name');
     const comment = await Comment.create({
       eventId,
       userId: req.user.uid,
-      userName: dbUser?.artisticName || dbUser?.name || req.user.name || 'Usuario',
+      userName: dbUser?.name || req.user.name || 'Usuario', // nombre personal (spec 008 CA-09)
       text,
     });
 

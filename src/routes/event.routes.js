@@ -7,14 +7,14 @@ const {
   finishEvent, getNearbyEvents,
   getAttendance, toggleAttendance,
 } = require('../controllers/event.controller');
-const { verifyToken, requireRole } = require('../middleware/auth.middleware');
+const { verifyToken, requireArtist } = require('../middleware/auth.middleware');
 
-router.post('/', verifyToken, requireRole('artist'), createEvent);
+router.post('/', verifyToken, requireArtist, createEvent);
 router.get('/active', getActiveEvents);
 router.get('/nearby', getNearbyEvents);      // ← antes de /:id
-router.get('/my-events', verifyToken, requireRole('artist'), getArtistEvents);
+router.get('/my-events', verifyToken, requireArtist, getArtistEvents);
 router.get('/:id', getEventById);
-router.put('/:id/finish', verifyToken, requireRole('artist'), finishEvent);
+router.put('/:id/finish', verifyToken, requireArtist, finishEvent);
 router.get('/:id/attendance', verifyToken, getAttendance);
 router.post('/:id/attend', verifyToken, toggleAttendance);
 

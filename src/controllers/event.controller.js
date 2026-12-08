@@ -95,7 +95,7 @@ const validateEventInput = (body) => {
   };
 };
 
-// Crear evento (solo artistas: requireRole('artist') deja el usuario en req.dbUser)
+// Crear evento (solo artistas: requireArtist deja el usuario en req.dbUser)
 const createEvent = async (req, res) => {
   try {
     // ── Verificar si ya tiene un evento activo ────────────────────────────
@@ -125,7 +125,7 @@ const createEvent = async (req, res) => {
     const event = await Event.create({
       ...data,
       artistId: req.user.uid,
-      artistName: req.dbUser?.artisticName || req.dbUser?.name || req.user.name || 'Artista',
+      artistName: req.dbUser?.artistProfile?.artisticName || req.dbUser?.name || req.user.name || 'Artista',
     });
 
     res.status(201).json({ success: true, event });
