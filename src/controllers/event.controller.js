@@ -204,7 +204,7 @@ const finishEvent = async (req, res) => {
     const event = await Event.findOneAndUpdate(
       { _id: req.params.id, artistId: req.user.uid },
       { status: 'finished' },
-      { new: true }
+      { returnDocument: 'after' }
     );
     if (!event) {
       return res.status(404).json({ success: false, message: 'Evento no encontrado' });
@@ -330,7 +330,7 @@ const toggleAttendance = async (req, res) => {
     let event = await Event.findOneAndUpdate(
       { _id: id, status: 'active', attendees: { $ne: uid } },
       { $addToSet: { attendees: uid }, $inc: { attendeesCount: 1 } },
-      { new: true }
+      { returnDocument: 'after' }
     );
     let going = true;
 
@@ -339,7 +339,7 @@ const toggleAttendance = async (req, res) => {
       event = await Event.findOneAndUpdate(
         { _id: id, attendees: uid },
         { $pull: { attendees: uid }, $inc: { attendeesCount: -1 } },
-        { new: true }
+        { returnDocument: 'after' }
       );
       going = false;
     }

@@ -85,7 +85,7 @@ const updateProfile = async (req, res) => {
     if (typeof req.body.phone === 'string') fields.phone = clean(req.body.phone, 30);
     if (typeof req.body.avatar === 'string') fields.avatar = clean(req.body.avatar, 500);
 
-    const user = await User.findOneAndUpdate({ uid: req.user.uid }, fields, { new: true });
+    const user = await User.findOneAndUpdate({ uid: req.user.uid }, fields, { returnDocument: 'after' });
     if (!user) {
       return res.status(404).json({ success: false, message: 'Usuario no encontrado' });
     }
@@ -114,7 +114,7 @@ const upsertArtistProfile = async (req, res) => {
     const user = await User.findOneAndUpdate(
       { uid: req.user.uid },
       { isArtist: true, artistProfile: { artisticName, artistType, genre, bio } },
-      { new: true, runValidators: true }
+      { returnDocument: 'after', runValidators: true }
     );
     if (!user) {
       return res.status(404).json({ success: false, message: 'Usuario no encontrado' });
