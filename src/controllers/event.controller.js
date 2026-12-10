@@ -3,6 +3,8 @@ const Event = require('../models/event.model');
 
 const mongoose = require('mongoose');
 const { reverseGeocode } = require('../utils/geocode');
+const { validateNewEvent } = require('../rules/eventScheduling');
+const { TZ, tzOffsetMin, endOfLocalDay } = require('../utils/chileTime');
 
 // Si el evento no tiene hora de término, se considera terminado estas horas después de empezar
 // (antes se finalizaba justo a la hora de inicio y desaparecía del mapa mientras ocurría).
@@ -45,13 +47,8 @@ const validateEventInput = (body) => {
   if (!musicType) errors.push('El tipo de música es obligatorio');
 
   const date = new Date(body.date);
-  const now = Date.now();
-  if (isNaN(date)) {
-    errors.push('Fecha de inicio inválida');
-  } else {
-    if (date.getTime() < now - 24 * 3600 * 1000) errors.push('La fecha de inicio ya pasó');
-    if (date.getTime() > now + 366 * 24 * 3600 * 1000) errors.push('La fecha es demasiado lejana');
-  }
+  // Pasado y tope hacia adelante (3 meses) los valida la regla de la spec 020.
+  if (isNaN(date)) errors.push('Fecha de inicio inválida');
 
   let endDate = null;
   if (body.endDate) {
@@ -95,27 +92,56 @@ const validateEventInput = (body) => {
   };
 };
 
+// ── Spec 020: reglas de publicación ──────────────────────────────────────────
+// Término efectivo: endDate o, si no tiene, inicio + DEFAULT_DURATION_HOURS.
+const effectiveEnd = (start, endDate) =>
+  endDate ? new Date(endDate) : new Date(new Date(start).getTime() + DEFAULT_DURATION_HOURS * 3600 * 1000);
+
+const hhmm = (d) => new Intl.DateTimeFormat('es-CL', {
+  timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false,
+}).format(d);
+
+const RULE_MESSAGES = {
+  OVERLAP: (r) => r.availableFrom
+    ? `Ya tienes un evento en ese horario. Puedes programarlo desde las ${hhmm(r.availableFrom)}.`
+    : 'Ya tienes un evento en ese horario.',
+  MAX_SCHEDULED: () => 'Ya tienes 5 eventos programados. Espera a que pase alguno o cancela uno.',
+  MAX_PER_DAY: () => 'Ya tienes 2 eventos ese día.',
+  TOO_FAR_AHEAD: () => 'Puedes programar eventos hasta con 3 meses de anticipación.',
+  TOO_LONG: () => 'Un evento puede durar como máximo 12 horas.',
+  START_IN_PAST: () => 'La hora de inicio ya pasó.',
+  END_BEFORE_START: () => 'La hora de término debe ser posterior al inicio.',
+  INVALID_DATES: () => 'Fecha u hora inválida.',
+};
+
+/** Valida el evento contra la agenda del artista. Devuelve null si está ok, o la respuesta 409. */
+const checkSchedule = async (artistId, data, excludeId = null) => {
+  const mine = await Event.find({ artistId, status: 'active' }).select('_id date endDate').lean();
+  const existing = mine.map((e) => ({ id: String(e._id), start: new Date(e.date), end: effectiveEnd(e.date, e.endDate) }));
+  const candidate = { id: excludeId, start: data.date, end: effectiveEnd(data.date, data.endDate) };
+  const r = validateNewEvent(candidate, existing, new Date(), {}, tzOffsetMin(data.date));
+  if (r.ok) return null;
+  return {
+    success: false,
+    code: r.code,
+    message: (RULE_MESSAGES[r.code] || (() => 'No se puede publicar en ese horario.'))(r),
+    ...(r.availableFrom ? { availableFrom: r.availableFrom } : {}),
+  };
+};
+
 // Crear evento (solo artistas: requireArtist deja el usuario en req.dbUser)
 const createEvent = async (req, res) => {
   try {
-    // ── Verificar si ya tiene un evento activo ────────────────────────────
     await expireOldEvents(true);
-    const existing = await Event.findOne({
-      artistId: req.user.uid,
-      status: 'active',
-    });
-
-    if (existing) {
-      return res.status(400).json({
-        success: false,
-        message: 'Ya tienes un evento activo. Finalízalo antes de crear uno nuevo.',
-      });
-    }
 
     const { errors, data } = validateEventInput(req.body);
     if (errors.length) {
       return res.status(400).json({ success: false, message: errors.join('. ') });
     }
+
+    // Spec 020: varios eventos sin choques, uno en vivo a la vez, límites (409 + code)
+    const conflict = await checkSchedule(req.user.uid, data);
+    if (conflict) return res.status(409).json(conflict);
 
     // Dirección: una sola consulta a Google, aquí en el servidor, al crear el evento.
     if (!data.location.address) {
@@ -243,7 +269,8 @@ const getNearbyEvents = async (req, res) => {
             distanceField: 'distanceMeters',
             maxDistance: radiusInKm * 1000,
             spherical: true,
-            query: { status: 'active' },
+            // Spec 020 CA-08: en vivo y de hoy; lo programado para otros días no sale
+            query: { status: 'active', date: { $lte: endOfLocalDay(new Date()) } },
           },
         },
         { $project: { flyer: 0, geo: 0, attendees: 0 } },
@@ -253,6 +280,7 @@ const getNearbyEvents = async (req, res) => {
       console.warn('geoNear no disponible, usando cálculo manual:', geoError.message);
       const events = await Event.find({
         status: 'active',
+        date: { $lte: endOfLocalDay(new Date()) },
         'location.lat': { $exists: true },
         'location.lng': { $exists: true },
       }).select('-flyer -geo').lean();
