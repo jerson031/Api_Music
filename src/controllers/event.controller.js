@@ -1,5 +1,6 @@
 // src/controllers/event.controller.js
 const Event = require('../models/event.model');
+const User = require('../models/user.model');
 
 const mongoose = require('mongoose');
 const { reverseGeocode } = require('../utils/geocode');
@@ -527,10 +528,45 @@ const unsaveEvent = setSaved(false);
 const getMySaved = listMine('savedBy');
 const getMyPlans = listMine('attendees');
 
+// ── Spec 014: perfil público del artista (sin login) ─────────────────────────
+// Solo lo que el artista publicó (008): nunca correo, teléfono, rol ni avatar de su cuenta.
+const UID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const PAST_LIMIT = 6;
+const getArtistPublic = async (req, res) => {
+  const notFound = () => res.status(404).json({
+    success: false, code: 'NOT_FOUND', message: 'Este perfil ya no está disponible',
+  });
+  try {
+    const { uid } = req.params;
+    if (typeof uid !== 'string' || !UID_RE.test(uid)) return notFound();
+
+    const user = await User.findOne({ uid, isArtist: true }).select('uid artistProfile').lean();
+    if (!user || !user.artistProfile) return notFound();
+
+    await expireOldEvents();
+    const [upcoming, past] = await Promise.all([
+      // En vivo primero (empezó antes), luego programados por fecha
+      Event.find({ artistId: uid, status: 'active' }).select(LIST_FIELDS).sort({ date: 1 }).lean(),
+      Event.find({ artistId: uid, status: 'finished' }).select(LIST_FIELDS).sort({ date: -1 }).limit(PAST_LIMIT).lean(),
+    ]);
+
+    const { artisticName, artistType, genre, bio } = user.artistProfile;
+    res.status(200).json({
+      success: true,
+      artist: { uid, artisticName, artistType, genre, bio: bio || '' },
+      upcoming,
+      past,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
 module.exports = {
   getSaved, saveEvent, unsaveEvent, getMySaved, getMyPlans,
   createEvent, updateEvent, cancelEvent, getActiveEvents,
   getArtistEvents, getEventById,
   finishEvent, getNearbyEvents,
   getAttendance, toggleAttendance,
+  getArtistPublic,
 };
