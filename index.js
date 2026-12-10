@@ -14,6 +14,8 @@ const userRoutes = require('./src/routes/user.routes');
 const eventRoutes = require('./src/routes/event.routes');
 const commentRoutes = require('./src/routes/comment.routes');
 const geocodingRoutes = require('./src/routes/geocoding.routes'); // ← nuevo
+const shareRoutes = require('./src/routes/share.routes');           // spec 015
+const { assetLinks } = require('./src/controllers/share.controller');
 
 const app = express();
 app.disable('x-powered-by');
@@ -25,6 +27,7 @@ app.use(requestLog);
 app.use(cors());
 app.use(express.json({ limit: '10mb' })); // límite alto por el flyer en base64
 app.use('/api', rateLimit({ windowMs: 60_000, max: 120 })); // 120 peticiones/min por IP
+app.use('/e', rateLimit({ windowMs: 60_000, max: 60 }));    // spec 015: páginas compartidas
 
 // Conexión a MongoDB
 connectDB();
@@ -34,6 +37,8 @@ app.use('/api/users', userRoutes);
 app.use('/api/events', eventRoutes);
 app.use('/api/comments', commentRoutes);
 app.use('/api/geocoding', geocodingRoutes); 
+app.use('/e', shareRoutes);                                  // spec 015: /e/:id
+app.get('/.well-known/assetlinks.json', assetLinks);         // spec 015: abrir enlaces en la app
 // ← nuevo
 
 // Health check
