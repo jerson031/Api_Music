@@ -2,6 +2,7 @@
 // Spec 008 (cuenta única con perfil de artista) y 009 (eliminar cuenta).
 const admin = require('firebase-admin');
 const User = require('../models/user.model');
+const Event = require('../models/event.model');
 const { ARTIST_TYPES } = require('../models/user.model');
 const { deleteUserData } = require('../services/userData.service');
 
@@ -119,6 +120,8 @@ const upsertArtistProfile = async (req, res) => {
     if (!user) {
       return res.status(404).json({ success: false, message: 'Usuario no encontrado' });
     }
+    // Spec 013 CA-08: sus eventos en vivo y programados muestran el nombre nuevo.
+    await Event.updateMany({ artistId: req.user.uid, status: 'active' }, { artistName: artisticName });
     res.status(200).json({ success: true, user });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });

@@ -116,10 +116,10 @@ const RULE_MESSAGES = {
 };
 
 /** Valida el evento contra la agenda del artista. Devuelve null si está ok, o la respuesta 409. */
-const checkSchedule = async (artistId, data, excludeId = null) => {
+const checkSchedule = async (artistId, data, excludeId = null, { allowPastStart = false } = {}) => {
   const mine = await Event.find({ artistId, status: 'active' }).select('_id date endDate').lean();
   const existing = mine.map((e) => ({ id: String(e._id), start: new Date(e.date), end: effectiveEnd(e.date, e.endDate) }));
-  const candidate = { id: excludeId, start: data.date, end: effectiveEnd(data.date, data.endDate) };
+  const candidate = { id: excludeId, allowPastStart, start: data.date, end: effectiveEnd(data.date, data.endDate) };
   const r = validateNewEvent(candidate, existing, new Date(), {}, tzOffsetMin(data.date));
   if (r.ok) return null;
   return {
@@ -156,6 +156,92 @@ const createEvent = async (req, res) => {
     });
 
     res.status(201).json({ success: true, event });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// ── Spec 013: editar y cancelar ──────────────────────────────────────────────
+const NOT_EDITABLE = { success: false, code: 'NOT_EDITABLE', message: 'Este evento ya terminó o fue cancelado.' };
+
+// Editar evento propio y activo. En vivo solo cambian término, entrada,
+// descripción, flyer y detalles (CA-03): lo demás se conserva aunque venga distinto.
+const updateEvent = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Evento inválido' });
+    }
+    await expireOldEvents(true);
+    const uid = req.user.uid;
+    const event = await Event.findOne({ _id: req.params.id, artistId: uid }).lean();
+    if (!event) return res.status(404).json({ success: false, message: 'Evento no encontrado' });
+    if (event.status !== 'active') return res.status(409).json(NOT_EDITABLE);
+
+    const live = new Date(event.date) <= new Date();
+    const body = { ...req.body };
+    if (live) {
+      body.name = event.name;
+      body.eventType = event.eventType;
+      body.musicType = event.musicType;
+      body.date = new Date(event.date).toISOString();
+      body.location = { ...(event.location || {}) };
+    }
+
+    const { errors, data } = validateEventInput(body);
+    if (errors.length) {
+      return res.status(400).json({ success: false, message: errors.join('. ') });
+    }
+
+    // CA-04: reglas de 020 sin compararse consigo mismo
+    const conflict = await checkSchedule(uid, data, String(event._id), { allowPastStart: live });
+    if (conflict) return res.status(409).json(conflict);
+
+    // Dirección: si se movió el pin y no viene, se busca de nuevo; si no, se conserva.
+    const prev = event.location || {};
+    const moved = data.location.lat !== prev.lat || data.location.lng !== prev.lng;
+    if (!data.location.address) {
+      data.location.address = moved
+        ? await reverseGeocode(data.location.lat, data.location.lng)
+        : (prev.address || '');
+    }
+    // El GeoJSON se arma al guardar (pre-validate), pero un update no lo corre.
+    data.geo = { type: 'Point', coordinates: [data.location.lng, data.location.lat] };
+    // Flyer: si no viene la clave se conserva; null o '' lo quita.
+    if (!Object.prototype.hasOwnProperty.call(req.body, 'flyer')) delete data.flyer;
+
+    const updated = await Event.findOneAndUpdate(
+      { _id: event._id, artistId: uid, status: 'active' },
+      { $set: data },
+      { returnDocument: 'after' }
+    ).select('-flyer -geo');
+    if (!updated) return res.status(409).json(NOT_EDITABLE);
+    res.status(200).json({ success: true, event: updated });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// Cancelar un evento programado propio (CA-06). El en vivo se finaliza.
+const cancelEvent = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Evento inválido' });
+    }
+    const uid = req.user.uid;
+    const event = await Event.findOne({ _id: req.params.id, artistId: uid }).select('date status').lean();
+    if (!event) return res.status(404).json({ success: false, message: 'Evento no encontrado' });
+    if (event.status !== 'active') return res.status(409).json(NOT_EDITABLE);
+    const now = new Date();
+    if (new Date(event.date) <= now) {
+      return res.status(400).json({ success: false, code: 'IS_LIVE', message: 'Un evento en vivo se finaliza, no se cancela.' });
+    }
+    const cancelled = await Event.findOneAndUpdate(
+      { _id: event._id, artistId: uid, status: 'active', date: { $gt: now } },
+      { status: 'cancelled' },
+      { returnDocument: 'after' }
+    ).select('-flyer -geo');
+    if (!cancelled) return res.status(409).json(NOT_EDITABLE);
+    res.status(200).json({ success: true, event: cancelled });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -443,7 +529,7 @@ const getMyPlans = listMine('attendees');
 
 module.exports = {
   getSaved, saveEvent, unsaveEvent, getMySaved, getMyPlans,
-  createEvent, getActiveEvents,
+  createEvent, updateEvent, cancelEvent, getActiveEvents,
   getArtistEvents, getEventById,
   finishEvent, getNearbyEvents,
   getAttendance, toggleAttendance,

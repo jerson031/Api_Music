@@ -2,7 +2,7 @@
 const express = require('express');
 const router = express.Router();
 const {
-  createEvent, getActiveEvents,
+  createEvent, updateEvent, cancelEvent, getActiveEvents,
   getArtistEvents, getEventById,
   finishEvent, getNearbyEvents,
   getAttendance, toggleAttendance,
@@ -17,6 +17,8 @@ router.get('/my-events', verifyToken, requireArtist, getArtistEvents);
 router.get('/me/saved', verifyToken, getMySaved);   // spec 019: Guardados
 router.get('/me/plans', verifyToken, getMyPlans);   // spec 019: Mis planes
 router.get('/:id', getEventById);
+router.put('/:id', verifyToken, requireArtist, updateEvent);          // spec 013
+router.put('/:id/cancel', verifyToken, requireArtist, cancelEvent);   // spec 013
 router.put('/:id/finish', verifyToken, requireArtist, finishEvent);
 router.get('/:id/attendance', verifyToken, getAttendance);
 router.post('/:id/attend', verifyToken, toggleAttendance);

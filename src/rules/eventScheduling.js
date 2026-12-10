@@ -57,7 +57,8 @@ function blockingEvents(existing, now) {
 
 /**
  * Valida un evento nuevo (o editado) contra la agenda del artista.
- * @param {{start: Date, end: Date, id?: string}} candidate
+ * @param {{start: Date, end: Date, id?: string, allowPastStart?: boolean}} candidate
+ *   allowPastStart: al editar un evento en vivo (spec 013), su inicio ya pasó y no se revisa.
  * @param {Array} existing eventos del mismo artista
  * @param {Date} now
  * @param {object} [limits]
@@ -74,7 +75,9 @@ function validateNewEvent(candidate, existing, now, limits = {}, tzOffsetMin = 0
   }
   if (end <= start) return { ok: false, code: 'END_BEFORE_START' };
   if (end - start > L.maxDurationHours * MS_HOUR) return { ok: false, code: 'TOO_LONG' };
-  if (start < new Date(now.getTime() - L.startToleranceMin * MS_MIN)) return { ok: false, code: 'START_IN_PAST' };
+  if (!candidate.allowPastStart && start < new Date(now.getTime() - L.startToleranceMin * MS_MIN)) {
+    return { ok: false, code: 'START_IN_PAST' };
+  }
   if (start > new Date(now.getTime() + L.maxDaysAhead * MS_DAY)) return { ok: false, code: 'TOO_FAR_AHEAD' };
 
   const active = blockingEvents(others, now);
