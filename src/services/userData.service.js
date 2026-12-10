@@ -13,6 +13,9 @@ const deleteUserData = async (uid) => {
     { $pull: { attendees: uid }, $inc: { attendeesCount: -1 } }
   );
 
+  // 1b. Sus guardados (♥, spec 019)
+  await Event.updateMany({ savedBy: uid }, { $pull: { savedBy: uid } });
+
   // 2. Sus comentarios
   const ownComments = await Comment.deleteMany({ userId: uid });
 

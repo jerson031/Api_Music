@@ -276,7 +276,7 @@ const getNearbyEvents = async (req, res) => {
             query: { status: 'active', date: { $lte: until } },
           },
         },
-        { $project: { flyer: 0, geo: 0, attendees: 0 } },
+        { $project: { flyer: 0, geo: 0, attendees: 0, savedBy: 0 } },
         { $limit: 200 },
       ]);
     } catch (geoError) {
@@ -384,7 +384,65 @@ const toggleAttendance = async (req, res) => {
   }
 };
 
+// ── Spec 019 CA-12–14: Guardados (♥) y Mis planes ────────────────────────────
+// Solo eventos vigentes (status active); lo terminado sale solo, sin borrar nada.
+const LIST_FIELDS = '-flyer -geo -attendees -savedBy';
+
+const getSaved = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Evento inválido' });
+    }
+    const exists = await Event.exists({ _id: id, savedBy: req.user.uid });
+    res.status(200).json({ success: true, saved: !!exists });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const setSaved = (saved) => async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Evento inválido' });
+    }
+    const update = saved
+      ? { $addToSet: { savedBy: req.user.uid } }
+      : { $pull: { savedBy: req.user.uid } };
+    // Guardar solo eventos vigentes; quitar siempre se permite
+    const filter = saved ? { _id: id, status: 'active' } : { _id: id };
+    const event = await Event.findOneAndUpdate(filter, update, { returnDocument: 'after' });
+    if (!event) {
+      return res.status(404).json({ success: false, message: 'El evento no existe o ya finalizó' });
+    }
+    res.status(200).json({ success: true, saved });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const listMine = (field) => async (req, res) => {
+  try {
+    await expireOldEvents();
+    const events = await Event.find({ [field]: req.user.uid, status: 'active' })
+      .select(LIST_FIELDS)
+      .sort({ date: 1 })
+      .limit(100)
+      .lean();
+    res.status(200).json({ success: true, events });
+  } catch (error) {
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+const saveEvent = setSaved(true);
+const unsaveEvent = setSaved(false);
+const getMySaved = listMine('savedBy');
+const getMyPlans = listMine('attendees');
+
 module.exports = {
+  getSaved, saveEvent, unsaveEvent, getMySaved, getMyPlans,
   createEvent, getActiveEvents,
   getArtistEvents, getEventById,
   finishEvent, getNearbyEvents,

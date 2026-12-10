@@ -78,6 +78,12 @@ const eventSchema = new mongoose.Schema({
     default: [],
     select: false,
   },
+  // Spec 019 CA-12: uids que guardaron el evento (♥). Privado: no se envía.
+  savedBy: {
+    type: [String],
+    default: [],
+    select: false,
+  },
   attendeesCount: {
     type: Number,
     default: 0,
