@@ -4,7 +4,8 @@ const Event = require('../models/event.model');
 const mongoose = require('mongoose');
 const { reverseGeocode } = require('../utils/geocode');
 const { validateNewEvent } = require('../rules/eventScheduling');
-const { TZ, tzOffsetMin, endOfLocalDay } = require('../utils/chileTime');
+const { TZ, tzOffsetMin } = require('../utils/chileTime');
+const { rangeUntil } = require('../rules/mapRange');
 
 // Si el evento no tiene hora de término, se considera terminado estas horas después de empezar
 // (antes se finalizaba justo a la hora de inicio y desaparecía del mapa mientras ocurría).
@@ -247,6 +248,8 @@ const getNearbyEvents = async (req, res) => {
     const lat = parseFloat(req.query.lat);
     const lng = parseFloat(req.query.lng);
     const radiusInKm = Math.min(Math.max(parseFloat(req.query.radius) || 5, 0.1), 100);
+    // Spec 020 CA-15: range=today|7d|30d (por defecto hoy, para versiones antiguas de la app)
+    const until = rangeUntil(req.query.range);
 
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
       return res.status(400).json({
@@ -270,7 +273,7 @@ const getNearbyEvents = async (req, res) => {
             maxDistance: radiusInKm * 1000,
             spherical: true,
             // Spec 020 CA-08: en vivo y de hoy; lo programado para otros días no sale
-            query: { status: 'active', date: { $lte: endOfLocalDay(new Date()) } },
+            query: { status: 'active', date: { $lte: until } },
           },
         },
         { $project: { flyer: 0, geo: 0, attendees: 0 } },
@@ -280,7 +283,7 @@ const getNearbyEvents = async (req, res) => {
       console.warn('geoNear no disponible, usando cálculo manual:', geoError.message);
       const events = await Event.find({
         status: 'active',
-        date: { $lte: endOfLocalDay(new Date()) },
+        date: { $lte: until },
         'location.lat': { $exists: true },
         'location.lng': { $exists: true },
       }).select('-flyer -geo').lean();
