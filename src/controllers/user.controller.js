@@ -69,7 +69,9 @@ const getProfile = async (req, res) => {
   try {
     const user = await User.findOne({ uid: req.user.uid });
     if (!user) {
-      return res.status(404).json({ success: false, message: 'Usuario no encontrado' });
+      // Spec 019 CA-20: código explícito; la app solo cierra sesión con este código
+      // (un 404 genérico, como una ruta mal desplegada, no debe sacar a nadie).
+      return res.status(404).json({ success: false, code: 'USER_NOT_FOUND', message: 'Usuario no encontrado' });
     }
     res.status(200).json({ success: true, user });
   } catch (error) {
