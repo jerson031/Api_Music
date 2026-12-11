@@ -17,6 +17,10 @@ const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({
 
 const baseUrl = (req) => `${req.protocol}://${req.get('host')}`;
 
+/** Android: abre la app si está instalada (path dentro de /e/, que la app reconoce); si no, Google Play. */
+const appIntent = (req, path) =>
+  `intent://${req.get('host')}${path}#Intent;scheme=https;package=${PACKAGE};S.browser_fallback_url=${encodeURIComponent(PLAY_URL)};end`;
+
 /** «sábado 13 de diciembre · 21:30» en hora de Chile */
 const formatWhen = (date) => {
   const d = new Date(date);
@@ -75,7 +79,7 @@ const eventPage = async (req, res) => {
     description: 'Mira qué música en vivo está pasando cerca de ti en Bandada.',
     body: `<h1>Este evento ya no está disponible</h1>
 <p class="by">Puede que haya terminado o que lo hayan cancelado.</p>
-<a class="btn primary" href="${esc(PLAY_URL)}">Ver qué más hay en Bandada</a>`,
+<a class="btn primary" href="${esc(appIntent(req, '/e/'))}">Ver qué más hay en Bandada</a>`,
   }));
   try {
     const { id } = req.params;
@@ -88,8 +92,7 @@ const eventPage = async (req, res) => {
     const place = e.location?.address ? e.location.address.split(' · ')[0] : '';
     const description = [when, place, formatPrice(e)].filter(Boolean).join(' · ');
     const image = e.flyer ? `${url}/flyer` : null;
-    // Android: abre la app si está instalada; si no, lleva a Google Play.
-    const intent = `intent://${req.get('host')}/e/${id}#Intent;scheme=https;package=${PACKAGE};S.browser_fallback_url=${encodeURIComponent(PLAY_URL)};end`;
+    const intent = appIntent(req, `/e/${id}`);
 
     res.status(200).send(page({
       title: `${e.name} · Bandada`,
