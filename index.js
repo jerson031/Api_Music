@@ -16,6 +16,10 @@ const commentRoutes = require('./src/routes/comment.routes');
 const geocodingRoutes = require('./src/routes/geocoding.routes'); // ← nuevo
 const shareRoutes = require('./src/routes/share.routes');           // spec 015
 const { assetLinks } = require('./src/controllers/share.controller');
+const ticketRoutes = require('./src/routes/ticket.routes');         // spec 025
+const paymentRoutes = require('./src/routes/payment.routes');       // spec 025
+const { returnPage } = require('./src/controllers/payment.controller');
+const ticketsService = require('./src/services/tickets.service');
 
 const app = express();
 app.disable('x-powered-by');
@@ -37,6 +41,9 @@ app.use('/api/users', userRoutes);
 app.use('/api/events', eventRoutes);
 app.use('/api/comments', commentRoutes);
 app.use('/api/geocoding', geocodingRoutes); 
+app.use('/api/tickets', ticketRoutes);                       // spec 025
+app.use('/api/payments', paymentRoutes);                     // spec 025
+app.get('/e/pago/:id', returnPage);                          // spec 025: regreso de Mercado Pago
 app.use('/e', shareRoutes);                                  // spec 015: /e/:id
 app.get('/.well-known/assetlinks.json', assetLinks);         // spec 015: abrir enlaces en la app
 // ← nuevo
@@ -56,6 +63,13 @@ app.get('/health', (req, res) => {
     memoriaMB: Math.round(process.memoryUsage().rss / 1024 / 1024),
   });
 });
+
+// Spec 025: suelta reservas vencidas y reintenta devoluciones cada minuto.
+setInterval(() => {
+  const mongoose = require('mongoose');
+  if (mongoose.connection.readyState !== 1) return;
+  ticketsService.sweep().catch((e) => console.error('[entradas] sweep', e.message));
+}, 60_000).unref();
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, '0.0.0.0', () => {

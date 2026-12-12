@@ -7,6 +7,10 @@ const { reverseGeocode } = require('../utils/geocode');
 const { validateNewEvent } = require('../rules/eventScheduling');
 const { TZ, tzOffsetMin } = require('../utils/chileTime');
 const { rangeUntil } = require('../rules/mapRange');
+const MpAccount = require('../models/mpAccount.model');
+const ticketsService = require('../services/tickets.service');
+const { MIN_PRICE } = require('../rules/ticketPricing');
+const { fitsCapacity, committed, ticketsLeft } = require('../rules/capacity');
 
 // Si el evento no tiene hora de término, se considera terminado estas horas después de empezar
 // (antes se finalizaba justo a la hora de inicio y desaparecía del mapa mientras ocurría).
@@ -71,6 +75,21 @@ const validateEventInput = (body) => {
     errors.push('Precio inválido');
   }
 
+  // Spec 025: aforo (opcional) y venta de entradas en Bandada
+  let capacity = null;
+  if (body.capacity != null && body.capacity !== '') {
+    capacity = Number(body.capacity);
+    if (!Number.isInteger(capacity) || capacity < 1 || capacity > 100_000) {
+      errors.push('El aforo tiene que ser un número entre 1 y 100.000');
+    }
+  }
+  const sellTickets = body.sellTickets === true;
+  if (sellTickets) {
+    if (isFree) errors.push('Para vender entradas el evento no puede ser gratis');
+    else if (price < MIN_PRICE) errors.push('El precio mínimo para vender entradas es $1.000');
+    if (capacity == null) errors.push('Para vender entradas indica el aforo');
+  }
+
   let flyer = null;
   if (body.flyer) {
     if (typeof body.flyer !== 'string' || body.flyer.length > MAX_FLYER_CHARS) {
@@ -86,6 +105,7 @@ const validateEventInput = (body) => {
       name, eventType, musicType, date, endDate,
       location: { address: cleanStr(body.location?.address, 200), lat, lng },
       isFree, price: isFree ? 0 : price,
+      capacity, ticketing: { enabled: sellTickets },
       ageRestriction: cleanStr(body.ageRestriction, 50),
       dressCode: cleanStr(body.dressCode, 50),
       description: cleanStr(body.description, 1000),
@@ -145,6 +165,12 @@ const createEvent = async (req, res) => {
     const conflict = await checkSchedule(req.user.uid, data);
     if (conflict) return res.status(409).json(conflict);
 
+    // Spec 025 CA-02: para vender entradas hay que conectar Mercado Pago
+    if (data.ticketing.enabled && !(await MpAccount.exists({ uid: req.user.uid }))) {
+      return res.status(409).json(MP_NOT_CONNECTED);
+    }
+    data.ticketing = { enabled: data.ticketing.enabled, paused: false, closesAt: null };
+
     // Dirección: una sola consulta a Google, aquí en el servidor, al crear el evento.
     if (!data.location.address) {
       data.location.address = await reverseGeocode(data.location.lat, data.location.lng);
@@ -163,6 +189,7 @@ const createEvent = async (req, res) => {
 };
 
 // ── Spec 013: editar y cancelar ──────────────────────────────────────────────
+const MP_NOT_CONNECTED = { success: false, code: 'MP_NOT_CONNECTED', message: 'Conecta tu Mercado Pago para vender entradas.' };
 const NOT_EDITABLE = { success: false, code: 'NOT_EDITABLE', message: 'Este evento ya terminó o fue cancelado.' };
 
 // Editar evento propio y activo. En vivo solo cambian término, entrada,
@@ -180,6 +207,9 @@ const updateEvent = async (req, res) => {
 
     const live = new Date(event.date) <= new Date();
     const body = { ...req.body };
+    // Spec 025: si la app no los manda, se conservan aforo y venta.
+    if (!Object.prototype.hasOwnProperty.call(body, 'capacity')) body.capacity = event.capacity ?? null;
+    if (!Object.prototype.hasOwnProperty.call(body, 'sellTickets')) body.sellTickets = !!event.ticketing?.enabled;
     if (live) {
       body.name = event.name;
       body.eventType = event.eventType;
@@ -192,6 +222,20 @@ const updateEvent = async (req, res) => {
     if (errors.length) {
       return res.status(400).json({ success: false, message: errors.join('. ') });
     }
+
+    // Spec 025: con ventas no se quita la venta ni se baja el aforo bajo lo ocupado
+    const selling = !!event.ticketing?.enabled;
+    if (selling && !data.ticketing.enabled && (event.ticketsSold || 0) + (event.ticketsHeld || 0) > 0) {
+      return res.status(409).json({ success: false, code: 'HAS_SALES', message: 'Ya vendiste entradas: puedes pausar la venta, pero no quitarla.' });
+    }
+    if (data.capacity != null && data.capacity < committed(event)) {
+      return res.status(409).json({ success: false, code: 'CAPACITY_BELOW_SOLD', message: `Ya tienes ${committed(event)} cupos ocupados: el aforo no puede ser menor.` });
+    }
+    if (data.ticketing.enabled && !selling && !(await MpAccount.exists({ uid }))) {
+      return res.status(409).json(MP_NOT_CONNECTED);
+    }
+    data['ticketing.enabled'] = data.ticketing.enabled;
+    delete data.ticketing;
 
     // CA-04: reglas de 020 sin compararse consigo mismo
     const conflict = await checkSchedule(uid, data, String(event._id), { allowPastStart: live });
@@ -211,7 +255,7 @@ const updateEvent = async (req, res) => {
     if (!Object.prototype.hasOwnProperty.call(req.body, 'flyer')) delete data.flyer;
 
     const updated = await Event.findOneAndUpdate(
-      { _id: event._id, artistId: uid, status: 'active' },
+      { _id: event._id, artistId: uid, status: 'active', ...fitsCapacity(data.capacity) },
       { $set: data },
       { returnDocument: 'after' }
     ).select('-flyer -geo');
@@ -229,7 +273,7 @@ const cancelEvent = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Evento inválido' });
     }
     const uid = req.user.uid;
-    const event = await Event.findOne({ _id: req.params.id, artistId: uid }).select('date status').lean();
+    const event = await Event.findOne({ _id: req.params.id, artistId: uid }).select('date status ticketing ticketsSold').lean();
     if (!event) return res.status(404).json({ success: false, message: 'Evento no encontrado' });
     if (event.status !== 'active') return res.status(409).json(NOT_EDITABLE);
     const now = new Date();
@@ -242,7 +286,12 @@ const cancelEvent = async (req, res) => {
       { returnDocument: 'after' }
     ).select('-flyer -geo');
     if (!cancelled) return res.status(409).json(NOT_EDITABLE);
-    res.status(200).json({ success: true, event: cancelled });
+    // Spec 025 CA-12: evento cancelado → se devuelve todo, incluido el cargo
+    const refunds = !!event.ticketing?.enabled && (event.ticketsSold || 0) > 0;
+    if (refunds) {
+      ticketsService.refundEventOrders(event._id).catch((e) => console.error('[entradas] devoluciones', e.message));
+    }
+    res.status(200).json({ success: true, event: cancelled, refunds });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
@@ -303,7 +352,8 @@ const getEventById = async (req, res) => {
       }
     }
 
-    res.status(200).json({ success: true, event });
+    // Spec 025: cupos que quedan (null = sin aforo)
+    res.status(200).json({ success: true, event: { ...event.toObject(), ticketsLeft: ticketsLeft(event) } });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
