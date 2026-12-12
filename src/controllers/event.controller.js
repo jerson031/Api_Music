@@ -9,7 +9,7 @@ const { TZ, tzOffsetMin } = require('../utils/chileTime');
 const { rangeUntil } = require('../rules/mapRange');
 const MpAccount = require('../models/mpAccount.model');
 const ticketsService = require('../services/tickets.service');
-const { MIN_PRICE } = require('../rules/ticketPricing');
+const { validateTypes, publicTypes } = require('../rules/ticketTypes');
 const { fitsCapacity, committed, ticketsLeft } = require('../rules/capacity');
 
 // Si el evento no tiene hora de término, se considera terminado estas horas después de empezar
@@ -43,7 +43,7 @@ const MAX_FLYER_CHARS = 4_000_000; // ~3 MB en base64
 
 const cleanStr = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
-const validateEventInput = (body) => {
+const validateEventInput = (body, existingTypes = []) => {
   const errors = [];
   const name = cleanStr(body.name, 100);
   const eventType = cleanStr(body.eventType, 50);
@@ -71,7 +71,8 @@ const validateEventInput = (body) => {
 
   const isFree = body.isFree !== false;
   let price = isFree ? 0 : Number(body.price);
-  if (!isFree && (!Number.isFinite(price) || price < 0 || price > 10_000_000)) {
+  const typesGiven = body.sellTickets === true && Array.isArray(body.ticketTypes);
+  if (!isFree && !typesGiven && (!Number.isFinite(price) || price < 0 || price > 10_000_000)) {
     errors.push('Precio inválido');
   }
 
@@ -84,10 +85,24 @@ const validateEventInput = (body) => {
     }
   }
   const sellTickets = body.sellTickets === true;
+  let ticketTypes = [];
   if (sellTickets) {
     if (isFree) errors.push('Para vender entradas el evento no puede ser gratis');
-    else if (price < MIN_PRICE) errors.push('El precio mínimo para vender entradas es $1.000');
     if (capacity == null) errors.push('Para vender entradas indica el aforo');
+    // CA-21: tipos de entrada. Sin lista: se conservan los guardados o se crea «General» con el precio.
+    let raw = body.ticketTypes;
+    if (raw == null) {
+      raw = existingTypes.length
+        ? existingTypes.map((t) => ({ ...t }))
+        : [{ name: 'General', kind: 'single', price }];
+      // La app sin tipos solo conoce un precio: si hay un solo tipo, ese precio es el suyo.
+      if (existingTypes.length === 1 && Number.isFinite(price) && price > 0) raw[0].price = price;
+    }
+    const end = endDate || (isNaN(date) ? null : new Date(date.getTime() + 6 * 3600 * 1000));
+    const v = validateTypes(raw, { existing: existingTypes, capacity, end });
+    if (!isFree) errors.push(...v.errors);
+    ticketTypes = v.types;
+    if (ticketTypes.length && !isFree) price = Math.min(...ticketTypes.map((t) => t.price)); // «desde»
   }
 
   let flyer = null;
@@ -105,7 +120,7 @@ const validateEventInput = (body) => {
       name, eventType, musicType, date, endDate,
       location: { address: cleanStr(body.location?.address, 200), lat, lng },
       isFree, price: isFree ? 0 : price,
-      capacity, ticketing: { enabled: sellTickets },
+      capacity, ticketing: { enabled: sellTickets }, ticketTypes,
       ageRestriction: cleanStr(body.ageRestriction, 50),
       dressCode: cleanStr(body.dressCode, 50),
       description: cleanStr(body.description, 1000),
@@ -218,7 +233,7 @@ const updateEvent = async (req, res) => {
       body.location = { ...(event.location || {}) };
     }
 
-    const { errors, data } = validateEventInput(body);
+    const { errors, data } = validateEventInput(body, event.ticketTypes || []);
     if (errors.length) {
       return res.status(400).json({ success: false, message: errors.join('. ') });
     }
@@ -255,11 +270,21 @@ const updateEvent = async (req, res) => {
     if (!Object.prototype.hasOwnProperty.call(req.body, 'flyer')) delete data.flyer;
 
     const updated = await Event.findOneAndUpdate(
-      { _id: event._id, artistId: uid, status: 'active', ...fitsCapacity(data.capacity) },
+      {
+        _id: event._id, artistId: uid, status: 'active', ...fitsCapacity(data.capacity),
+        ...((event.ticketTypes || []).length ? {
+          $and: event.ticketTypes.map((t) => ({ ticketTypes: { $elemMatch: { _id: t._id, sold: t.sold || 0, held: t.held || 0 } } })),
+        } : {}),
+      },
       { $set: data },
       { returnDocument: 'after' }
     ).select('-flyer -geo');
-    if (!updated) return res.status(409).json(NOT_EDITABLE);
+    if (!updated) {
+      const still = await Event.findOne({ _id: event._id, artistId: uid, status: 'active' }).select('_id').lean();
+      return res.status(409).json(still
+        ? { success: false, code: 'CHANGED', message: 'Entró una venta mientras editabas. Revisa y guarda de nuevo.' }
+        : NOT_EDITABLE);
+    }
     res.status(200).json({ success: true, event: updated });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -353,7 +378,8 @@ const getEventById = async (req, res) => {
     }
 
     // Spec 025: cupos que quedan (null = sin aforo)
-    res.status(200).json({ success: true, event: { ...event.toObject(), ticketsLeft: ticketsLeft(event) } });
+    const obj = event.toObject();
+    res.status(200).json({ success: true, event: { ...obj, ticketsLeft: ticketsLeft(obj), ticketTypes: publicTypes(obj) } });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

@@ -5,12 +5,12 @@ const WEEK_MS = 7 * 86_400_000;
 const sumOrders = (orders) => {
   const s = { sold: 0, soldAmount: 0, refunded: 0, refundedAmount: 0, fansPaid: 0, bandadaFee: 0 };
   for (const o of orders) {
-    const amount = o.unitPrice * o.qty;
+    const amount = o.subtotal;
     if (o.status === 'paid' || o.status === 'refunded' || o.status === 'refund_pending') {
-      s.sold += o.qty; s.soldAmount += amount;
+      s.sold += o.seats; s.soldAmount += amount;
     }
     if (o.status === 'paid') { s.fansPaid += o.total; s.bandadaFee += o.marketplaceFee; }
-    if (o.status === 'refunded' || o.status === 'refund_pending') { s.refunded += o.qty; s.refundedAmount += amount; }
+    if (o.status === 'refunded' || o.status === 'refund_pending') { s.refunded += o.seats; s.refundedAmount += amount; }
   }
   return s;
 };
@@ -22,7 +22,7 @@ const artistMetrics = ({ orders, events, attendance = {}, now = Date.now() }) =>
   for (const o of orders) {
     if (o.status !== 'paid' || !o.paidAt) continue;
     const ago = Math.floor((now - new Date(o.paidAt).getTime()) / WEEK_MS);
-    if (ago >= 0 && ago < 8) weeks[7 - ago] += o.qty;
+    if (ago >= 0 && ago < 8) weeks[7 - ago] += o.seats;
   }
   const past = events.filter((e) => e.status === 'finished' || (e.status === 'active' && new Date(e.date) < now));
   const pastSold = past.reduce((n, e) => n + (e.ticketsSold || 0) + (e.doorSold || 0) + (e.guestCount || 0), 0);
@@ -50,9 +50,19 @@ const artistMetrics = ({ orders, events, attendance = {}, now = Date.now() }) =>
 const eventSummary = ({ event, orders, usedTickets = 0, guestsInside = 0 }) => {
   const s = sumOrders(orders);
   const paidOrders = orders.filter((o) => o.status === 'paid');
-  const artistGets = paidOrders.reduce((n, o) => n + o.unitPrice * o.qty, 0);
+  const artistGets = paidOrders.reduce((n, o) => n + o.subtotal, 0);
   const charge = s.fansPaid - artistGets;
+  // Por tipo de entrada: unidades, personas y lo que dejó
+  const byType = {};
+  for (const o of paidOrders) {
+    for (const it of o.items || []) {
+      const k = String(it.typeId);
+      byType[k] = byType[k] || { typeId: it.typeId, name: it.name, units: 0, people: 0, artistGets: 0 };
+      byType[k].units += it.units; byType[k].people += it.units * it.people; byType[k].artistGets += it.subtotal;
+    }
+  }
   return {
+    byType: Object.values(byType),
     capacity: event.capacity ?? null,
     sold: s.sold - s.refunded, doorSold: event.doorSold || 0, guests: event.guestCount || 0,
     inside: usedTickets + guestsInside,

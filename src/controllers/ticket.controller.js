@@ -7,7 +7,8 @@ const Guest = require('../models/guest.model');
 const User = require('../models/user.model');
 const mp = require('../services/mercadoPago');
 const svc = require('../services/tickets.service');
-const { quote, MAX_QTY } = require('../rules/ticketPricing');
+const { quoteLines } = require('../rules/ticketPricing');
+const { publicTypes, buildLines, MAX_UNITS, MAX_PEOPLE } = require('../rules/ticketTypes');
 const { qrFor, readQr } = require('../rules/ticketQr');
 const { hasRoom, ticketsLeft } = require('../rules/capacity');
 const { artistMetrics, eventSummary } = require('../rules/ticketMetrics');
@@ -26,7 +27,25 @@ const saleBlock = (e, now = new Date()) => {
   const closes = e.ticketing.closesAt ? new Date(e.ticketing.closesAt) : new Date(e.date);
   if (now >= closes) return 'CLOSED';
   if (ticketsLeft(e) === 0) return 'SOLD_OUT';
+  if (!publicTypes(e, now).some((t) => t.status === 'on')) return 'SOLD_OUT';
   return null;
+};
+const LINE_MSG = {
+  EMPTY: () => 'Elige al menos una entrada.',
+  BAD_QTY: () => `Puedes comprar hasta ${MAX_UNITS} entradas o combos (${MAX_PEOPLE} personas).`,
+  BAD_TYPE: () => 'Ese tipo de entrada no existe.',
+  TYPE_SOON: (n) => `«${n}» aún no está a la venta.`,
+  TYPE_GONE: (n) => `«${n}» se agotó o ya terminó.`,
+};
+/** items=<typeId>:<unidades>,…  (query) o [{ typeId, units }] (body). Compat: qty → primer tipo a la venta. */
+const parseItems = (raw, event) => {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw) return raw.split(',').map((p) => { const [typeId, units] = p.split(':'); return { typeId, units: Number(units) }; });
+  return null;
+};
+const legacyItems = (qty, event) => {
+  const first = publicTypes(event).find((t) => t.status === 'on');
+  return first ? [{ typeId: first._id, units: Number(qty) }] : [];
 };
 const BLOCK_MSG = {
   NOT_AVAILABLE: 'Este evento ya no está disponible.', NOT_SELLING: 'Este evento no vende entradas en Bandada.',
@@ -41,36 +60,41 @@ const ownEvent = async (req, res, select) => {
   if (!e) { bad(res, 'Evento no encontrado', 404); return null; }
   return e;
 };
-const parseQty = (v) => { const n = Number(v); return Number.isInteger(n) && n >= 1 && n <= MAX_QTY ? n : null; };
 
 // ── Fan ──────────────────────────────────────────────────────────────────────
-// GET /events/:id/quote?qty=2  (CA-03: desglose calculado en el servidor)
+// GET /events/:id/quote?items=<typeId>:2,<typeId>:1  (CA-03/22: tipos y desglose calculados en el servidor)
 const getQuote = wrap(async (req, res) => {
   if (!isId(req.params.id)) return bad(res, 'Evento inválido');
-  const qty = parseQty(req.query.qty ?? 1);
-  if (!qty) return bad(res, `Puedes comprar de 1 a ${MAX_QTY} entradas`);
   const e = await Event.findById(req.params.id).select('-flyer -geo -attendees -savedBy').lean();
+  if (!e) return bad(res, 'Evento no encontrado', 404);
   const block = saleBlock(e);
-  res.json({ success: true, quote: quote(e?.price || 0, qty), ticketsLeft: e ? ticketsLeft(e) : null, block, message: block ? BLOCK_MSG[block] : null });
+  const out = { success: true, types: publicTypes(e), ticketsLeft: ticketsLeft(e), block, message: block ? BLOCK_MSG[block] : null };
+  const items = parseItems(req.query.items, e);
+  if (items) {
+    const r = buildLines(e, items);
+    if (r.error) { out.lineError = r.error; out.message = LINE_MSG[r.error](r.typeName); } else out.quote = quoteLines(r.lines);
+  }
+  res.json(out);
 });
 
-// POST /events/:id/checkout { qty }
+// POST /events/:id/checkout { items: [{ typeId, units }] }
 const checkout = wrap(async (req, res) => {
   if (mp.missingConfig().length) return bad(res, 'Los pagos aún no están activos.', 503, { code: 'PAYMENTS_OFF' });
   if (!isId(req.params.id)) return bad(res, 'Evento inválido');
-  const qty = parseQty(req.body?.qty);
-  if (!qty) return bad(res, `Puedes comprar de 1 a ${MAX_QTY} entradas`);
   await svc.sweep().catch(() => {});
   const event = await Event.findById(req.params.id).select('-flyer -geo -attendees -savedBy').lean();
   const block = saleBlock(event);
   if (block) return bad(res, BLOCK_MSG[block], 409, { code: block });
   if (event.artistId === req.user.uid) return bad(res, 'No puedes comprar entradas de tu propio evento.', 409, { code: 'OWN_EVENT' });
-  if (ticketsLeft(event) !== null && ticketsLeft(event) < qty) {
-    return bad(res, `Quedan ${ticketsLeft(event)} entradas.`, 409, { code: 'NOT_ENOUGH', ticketsLeft: ticketsLeft(event) });
+  const items = parseItems(req.body?.items, event) || legacyItems(req.body?.qty, event);
+  const r = buildLines(event, items);
+  if (r.error) return bad(res, LINE_MSG[r.error](r.typeName), r.error === 'BAD_QTY' || r.error === 'EMPTY' ? 400 : 409, { code: r.error });
+  if (ticketsLeft(event) !== null && ticketsLeft(event) < r.seats) {
+    return bad(res, `Quedan ${ticketsLeft(event)} cupos.`, 409, { code: 'NOT_ENOUGH', ticketsLeft: ticketsLeft(event) });
   }
-  const r = await svc.createCheckout({ event, buyerUid: req.user.uid, qty });
-  if (r.error) return bad(res, BLOCK_MSG[r.error], r.error === 'MP_ERROR' ? 502 : 409, { code: r.error });
-  res.status(201).json({ success: true, orderId: r.order._id, checkoutUrl: r.checkoutUrl, expiresAt: r.order.expiresAt });
+  const out = await svc.createCheckout({ event, buyerUid: req.user.uid, lines: r.lines, seats: r.seats });
+  if (out.error) return bad(res, BLOCK_MSG[out.error], out.error === 'MP_ERROR' ? 502 : 409, { code: out.error });
+  res.status(201).json({ success: true, orderId: out.order._id, checkoutUrl: out.checkoutUrl, expiresAt: out.order.expiresAt });
 });
 
 // GET /orders/:id  (CA-04: «Confirmando tu pago…»; si el aviso no llega, se consulta)
@@ -84,7 +108,7 @@ const getOrder = wrap(async (req, res) => {
   }
   res.json({
     success: true,
-    order: { id: order._id, eventId: order.eventId, qty: order.qty, total: order.total, status: order.status, refundReason: order.refundReason },
+    order: { id: order._id, eventId: order.eventId, seats: order.seats, items: order.items, total: order.total, status: order.status, refundReason: order.refundReason },
   });
 });
 
@@ -96,7 +120,7 @@ const myTickets = wrap(async (req, res) => {
   const byId = Object.fromEntries(events.map((e) => [String(e._id), e]));
   res.json({
     success: true,
-    tickets: tickets.map((t) => ({ id: t._id, n: t.n, of: t.of, status: t.status, usedAt: t.usedAt, event: byId[String(t.eventId)] || null })),
+    tickets: tickets.map((t) => ({ id: t._id, n: t.n, of: t.of, typeName: t.typeName, status: t.status, usedAt: t.usedAt, event: byId[String(t.eventId)] || null })),
   });
 });
 
@@ -142,7 +166,7 @@ const scan = wrap(async (req, res) => {
   res.json({
     success: true, result,
     reason: result === 'invalid' ? (ticket?.status === 'refunded' ? 'REFUNDED' : 'OTHER_EVENT') : undefined,
-    holder: owner?.name || null, n: ticket?.n, of: ticket?.of,
+    holder: owner?.name || null, n: ticket?.n, of: ticket?.of, typeName: ticket?.typeName,
     usedAt: result === 'used' ? ticket.usedAt : undefined,
     inside: await insideCount(e._id), capacity: e.capacity ?? null,
   });
@@ -246,7 +270,7 @@ const metrics = wrap(async (req, res) => {
     .select('name date status capacity ticketsSold doorSold guestCount').lean();
   const ids = events.map((e) => e._id);
   const orders = await Order.find({ eventId: { $in: ids }, status: { $in: ['paid', 'refunded', 'refund_pending'] } })
-    .select('eventId qty unitPrice total marketplaceFee status paidAt').lean();
+    .select('eventId seats subtotal total marketplaceFee status paidAt items').lean();
   res.json({ success: true, metrics: artistMetrics({ orders, events, attendance: await attendanceByEvent(ids) }) });
 });
 
@@ -266,10 +290,11 @@ const exportCsv = wrap(async (req, res) => {
   const users = await User.find({ uid: { $in: [...new Set(orders.map((o) => o.buyerUid))] } }).select('uid name').lean();
   const names = Object.fromEntries(users.map((u) => [u.uid, u.name]));
   const STATUS = { paid: 'Pagada', refunded: 'Devuelta', refund_pending: 'Devolución en curso' };
-  const rows = [['Fecha', 'Comprador', 'Entradas', 'Pagó el fan', 'Cargo por servicio', 'Te llega', 'Estado']]
+  const rows = [['Fecha', 'Comprador', 'Entradas', 'Personas', 'Pagó el fan', 'Cargo por servicio', 'Te llega', 'Estado']]
     .concat(orders.map((o) => [
-      o.paidAt ? new Date(o.paidAt).toISOString() : '', names[o.buyerUid] || '', o.qty, o.total,
-      o.total - o.unitPrice * o.qty, o.unitPrice * o.qty, STATUS[o.status] || o.status,
+      o.paidAt ? new Date(o.paidAt).toISOString() : '', names[o.buyerUid] || '',
+      (o.items || []).map((i) => `${i.units} × ${i.name}`).join(' + '), o.seats, o.total,
+      o.total - o.subtotal, o.subtotal, STATUS[o.status] || o.status,
     ]));
   res.set('Content-Type', 'text/csv; charset=utf-8');
   res.set('Content-Disposition', 'attachment; filename="ventas.csv"');

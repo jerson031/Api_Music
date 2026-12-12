@@ -82,7 +82,22 @@ const eventSchema = new mongoose.Schema({
     paused: { type: Boolean, default: false },  // CA-18
     closesAt: { type: Date, default: null },     // CA-19 (null = al empezar)
   },
-  ticketsHeld: { type: Number, default: 0 },    // reservadas mientras se paga (CA-07)
+  // Spec 025 CA-21: tipos de entrada (entrada o combo). Contadores en unidades.
+  ticketTypes: {
+    type: [new mongoose.Schema({
+      name: { type: String, required: true, maxlength: 30 },
+      kind: { type: String, enum: ['single', 'combo'], default: 'single' },
+      price: { type: Number, required: true },
+      people: { type: Number, default: 1 },     // personas por unidad (combo 2–6)
+      limit: { type: Number, default: null },   // unidades a la venta (null = hasta el aforo)
+      salesEnd: { type: Date, default: null },
+      startsAfter: { type: mongoose.Schema.Types.ObjectId, default: null },
+      sold: { type: Number, default: 0 },
+      held: { type: Number, default: 0 },
+    })],
+    default: [],
+  },
+  ticketsHeld: { type: Number, default: 0 },    // personas    // reservadas mientras se paga (CA-07)
   doorSold: { type: Number, default: 0 },       // vendidas en la puerta (CA-20)
   guestCount: { type: Number, default: 0 },     // cupos de invitados (CA-16)
   // "Asistiré": uids de quienes asistirán (no se envía en las respuestas) y su conteo

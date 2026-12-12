@@ -6,8 +6,8 @@ const Ticket = require('../models/ticket.model');
 const MpAccount = require('../models/mpAccount.model');
 const mp = require('./mercadoPago');
 const { seal, open } = require('../utils/secretBox');
-const { quote } = require('../rules/ticketPricing');
-const { hasRoom } = require('../rules/capacity');
+const { quoteLines } = require('../rules/ticketPricing');
+const { holdFilter, typeIncs } = require('../rules/ticketTypes');
 
 const HOLD_MS = 10 * 60_000; // CA-07: reserva de 10 min
 const GRACE_MS = 2 * 60_000; // margen antes de soltar la reserva
@@ -45,35 +45,41 @@ const sellerToken = async (uid) => {
 /** Suelta la reserva de una orden una sola vez. */
 const releaseHold = async (orderId, set = {}, filter = {}) => {
   const o = await Order.findOneAndUpdate({ _id: orderId, holdActive: true, ...filter }, { $set: { holdActive: false, ...set } });
-  if (o) await Event.updateOne({ _id: o.eventId }, { $inc: { ticketsHeld: -o.qty } });
+  if (o) {
+    const t = typeIncs(o.items, { held: -1 });
+    await Event.updateOne({ _id: o.eventId }, { $inc: { ticketsHeld: -o.seats, ...t.$inc } }, { arrayFilters: t.arrayFilters });
+  }
   return !!o;
 };
 
-const createCheckout = async ({ event, buyerUid, qty }) => {
+const createCheckout = async ({ event, buyerUid, lines, seats }) => {
   const token = await sellerToken(event.artistId);
   if (!token) return { error: 'MP_NOT_CONNECTED' };
 
+  // CA-23: aforo + cupo de cada tipo en una sola operación atómica
+  const t = typeIncs(lines, { held: 1 });
   const held = await Event.findOneAndUpdate(
-    { _id: event._id, status: 'active', 'ticketing.enabled': true, 'ticketing.paused': { $ne: true }, ...hasRoom(qty) },
-    { $inc: { ticketsHeld: qty } }
+    { _id: event._id, status: 'active', 'ticketing.enabled': true, 'ticketing.paused': { $ne: true }, ...holdFilter(lines, seats) },
+    { $inc: { ticketsHeld: seats, ...t.$inc } },
+    { arrayFilters: t.arrayFilters }
   );
   if (!held) return { error: 'SOLD_OUT' };
 
-  const q = quote(event.price, qty);
+  const q = quoteLines(lines);
   const expiresAt = new Date(Date.now() + HOLD_MS);
   const order = await Order.create({
-    eventId: event._id, artistId: event.artistId, buyerUid, qty,
-    unitPrice: q.unitPrice, unitTotal: q.unitTotal, total: q.total, marketplaceFee: q.marketplaceFee, expiresAt,
+    eventId: event._id, artistId: event.artistId, buyerUid, items: q.items, seats: q.seats,
+    subtotal: q.subtotal, total: q.total, marketplaceFee: q.marketplaceFee, expiresAt,
   });
 
   const { publicUrl } = mp.env();
-  const back = `${publicUrl}/pago/${order._id}`;
+  const back = `${publicUrl}/e/pago/${order._id}`;
   try {
     const pref = await mp.createPreference(token, {
-      items: [{
-        id: String(event._id), title: `${event.name} · ${qty === 1 ? '1 entrada' : `${qty} entradas`}`.slice(0, 250),
-        quantity: qty, unit_price: q.unitTotal, currency_id: 'CLP', category_id: 'tickets',
-      }],
+      items: q.items.map((it) => ({
+        id: String(it.typeId), title: `${event.name} · ${it.name}`.slice(0, 250),
+        quantity: it.units, unit_price: it.unitTotal, currency_id: 'CLP', category_id: 'tickets',
+      })),
       marketplace_fee: q.marketplaceFee,
       external_reference: String(order._id),
       notification_url: `${publicUrl}/api/payments/webhook?order=${order._id}`,
@@ -95,10 +101,14 @@ const createCheckout = async ({ event, buyerUid, qty }) => {
 };
 
 // ── Confirmación ─────────────────────────────────────────────────────────────
+/** Un QR por persona: un combo de 4 son 4 entradas. */
 const issueTickets = async (order) => {
-  const docs = Array.from({ length: order.qty }, (_, i) => ({
-    orderId: order._id, eventId: order.eventId, ownerUid: order.buyerUid, n: i + 1, of: order.qty,
-  }));
+  const docs = [];
+  for (const it of order.items) {
+    for (let k = 0; k < it.units * it.people; k++) {
+      docs.push({ orderId: order._id, eventId: order.eventId, ownerUid: order.buyerUid, typeId: it.typeId, typeName: it.name, n: docs.length + 1, of: order.seats });
+    }
+  }
   try {
     await Ticket.insertMany(docs, { ordered: false });
   } catch (e) {
@@ -143,16 +153,23 @@ const confirmPayment = async (order, payment, token) => {
   const fromHold = await Order.findOneAndUpdate({ _id: order._id, holdActive: true }, { $set: { holdActive: false } });
   let ok;
   if (fromHold) {
+    const t = typeIncs(order.items, { held: -1, sold: 1 });
     ok = await Event.findOneAndUpdate(
       { _id: order.eventId, status: 'active' },
-      { $inc: { ticketsHeld: -order.qty, ticketsSold: order.qty } }
+      { $inc: { ticketsHeld: -order.seats, ticketsSold: order.seats, ...t.$inc } },
+      { arrayFilters: t.arrayFilters }
     );
-    if (!ok) await Event.updateOne({ _id: order.eventId }, { $inc: { ticketsHeld: -order.qty } });
+    if (!ok) {
+      const r = typeIncs(order.items, { held: -1 });
+      await Event.updateOne({ _id: order.eventId }, { $inc: { ticketsHeld: -order.seats, ...r.$inc } }, { arrayFilters: r.arrayFilters });
+    }
   } else {
-    // Venció: se intenta tomar cupo de nuevo.
+    // Venció: se intenta tomar cupo de nuevo (aforo y cupo de cada tipo; la fecha ya no importa: pagó).
+    const t = typeIncs(order.items, { sold: 1 });
     ok = await Event.findOneAndUpdate(
-      { _id: order.eventId, status: 'active', ...hasRoom(order.qty) },
-      { $inc: { ticketsSold: order.qty } }
+      { _id: order.eventId, status: 'active', ...holdFilter(order.items, order.seats) },
+      { $inc: { ticketsSold: order.seats, ...t.$inc } },
+      { arrayFilters: t.arrayFilters }
     );
   }
   if (!ok) {

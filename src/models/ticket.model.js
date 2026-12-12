@@ -5,6 +5,8 @@ const ticketSchema = new mongoose.Schema({
   orderId: { type: mongoose.Schema.Types.ObjectId, ref: 'Order', required: true },
   eventId: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', required: true },
   ownerUid: { type: String, required: true },
+  typeId: { type: mongoose.Schema.Types.ObjectId, default: null },
+  typeName: { type: String, default: '' },  // «Preventa», «Combo 4 amigos»…
   n: { type: Number, required: true },   // entrada n de `of`
   of: { type: Number, required: true },
   status: { type: String, enum: ['valid', 'used', 'refunded'], default: 'valid' },

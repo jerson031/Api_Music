@@ -23,4 +23,21 @@ const quote = (price, qty) => {
   };
 };
 
-module.exports = { MP_RATE, BANDADA_RATE, MIN_PRICE, MAX_QTY, unitQuote, quote };
+/** Varias líneas (tipos de entrada): cada una se calcula sobre su precio unitario. */
+const quoteLines = (lines) => {
+  const items = lines.map((l) => {
+    const u = unitQuote(l.price);
+    return {
+      typeId: l.typeId, name: l.name, kind: l.kind, people: l.people, units: l.units,
+      unitPrice: l.price, unitTotal: u.total, subtotal: l.price * l.units,
+      total: u.total * l.units, marketplaceFee: u.marketplaceFee * l.units,
+    };
+  });
+  const sum = (k) => items.reduce((n, i) => n + i[k], 0);
+  return {
+    items, subtotal: sum('subtotal'), total: sum('total'), charge: sum('total') - sum('subtotal'),
+    marketplaceFee: sum('marketplaceFee'), seats: items.reduce((n, i) => n + i.units * i.people, 0),
+  };
+};
+
+module.exports = { MP_RATE, BANDADA_RATE, MIN_PRICE, MAX_QTY, unitQuote, quote, quoteLines };

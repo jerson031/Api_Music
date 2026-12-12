@@ -5,10 +5,16 @@ const orderSchema = new mongoose.Schema({
   eventId: { type: mongoose.Schema.Types.ObjectId, ref: 'Event', required: true },
   artistId: { type: String, required: true },
   buyerUid: { type: String, required: true },
-  qty: { type: Number, required: true, min: 1, max: 6 },
-  unitPrice: { type: Number, required: true },  // lo que recibe el artista por entrada
-  unitTotal: { type: Number, required: true },  // lo que paga el fan por entrada
-  total: { type: Number, required: true },
+  // CA-22: una línea por tipo de entrada (montos fijados al crear la orden)
+  items: [{
+    _id: false,
+    typeId: { type: mongoose.Schema.Types.ObjectId, required: true },
+    name: String, kind: String, people: Number, units: Number,
+    unitPrice: Number, unitTotal: Number, subtotal: Number, total: Number, marketplaceFee: Number,
+  }],
+  seats: { type: Number, required: true, min: 1, max: 12 }, // personas (= QR)
+  subtotal: { type: Number, required: true },  // lo que recibe el artista
+  total: { type: Number, required: true },     // lo que paga el fan
   marketplaceFee: { type: Number, required: true }, // comisión de Bandada
   status: {
     type: String,
