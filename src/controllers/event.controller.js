@@ -56,7 +56,7 @@ const validateEventInput = (body) => {
   if (body.endDate) {
     endDate = new Date(body.endDate);
     if (isNaN(endDate)) errors.push('Fecha de término inválida');
-    else if (!isNaN(date) && endDate <= date) errors.push('La hora de término debe ser posterior al inicio');
+    else if (!isNaN(date) && endDate <= date) errors.push('La hora de término tiene que ser después del inicio');
   }
 
   const lat = Number(body.location?.lat);
@@ -112,7 +112,7 @@ const RULE_MESSAGES = {
   TOO_FAR_AHEAD: () => 'Puedes programar eventos hasta con 3 meses de anticipación.',
   TOO_LONG: () => 'Un evento puede durar como máximo 12 horas.',
   START_IN_PAST: () => 'La hora de inicio ya pasó.',
-  END_BEFORE_START: () => 'La hora de término debe ser posterior al inicio.',
+  END_BEFORE_START: () => 'La hora de término tiene que ser después del inicio.',
   INVALID_DATES: () => 'Fecha u hora inválida.',
 };
 

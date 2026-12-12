@@ -108,7 +108,7 @@ ${place ? `<div class="fact"><span>Dónde</span><span>${esc(place)}</span></div>
 <div class="fact"><span>Entrada</span><span>${esc(formatPrice(e))}</span></div>
 </div>
 <a class="btn primary" href="${esc(intent)}">Abrir en Bandada</a>
-<a class="btn ghost" href="${esc(PLAY_URL)}">Conseguir la app</a>
+<a class="btn ghost" href="${esc(PLAY_URL)}">Descargar Bandada</a>
 <p class="muted">Música en vivo cerca de ti.</p>`,
     }));
   } catch (error) {
