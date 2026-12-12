@@ -88,7 +88,8 @@ const typeStatus = (t, types, now = new Date()) => {
 /** Lo que ve el fan de cada tipo. */
 const publicTypes = (event, now = new Date()) => (event.ticketTypes || []).map((t) => ({
   _id: t._id, name: t.name, kind: t.kind, people: t.people, price: t.price, unitTotal: unitQuote(t.price).total,
-  salesEnd: t.salesEnd, left: t.limit == null ? null : Math.max(0, t.limit - (t.sold || 0) - (t.held || 0)),
+  salesEnd: t.salesEnd, limit: t.limit ?? null, sold: t.sold || 0, startsAfter: t.startsAfter || null,
+  left: t.limit == null ? null : Math.max(0, t.limit - (t.sold || 0) - (t.held || 0)),
   status: typeStatus(t, event.ticketTypes, now),
 }));
 
