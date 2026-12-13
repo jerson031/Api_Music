@@ -41,7 +41,7 @@ const callback = async (req, res) => {
     await svc.saveAccount(uid, t);
     res.send(page('¡Listo, Mercado Pago conectado!', 'Ya puedes volver a Bandada y vender entradas.'));
   } catch (e) {
-    console.error('[entradas] OAuth falló', e.status || e.message);
+    console.error('[entradas] OAuth falló', e.status || e.message, e.mpCode || '', e.mpMessage || '');
     res.status(502).send(page('No pudimos conectar tu cuenta', 'Mercado Pago no respondió. Vuelve a Bandada e inténtalo de nuevo.'));
   }
 };

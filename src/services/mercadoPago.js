@@ -23,6 +23,7 @@ class MpError extends Error {
     super(`Mercado Pago respondió ${status}`);
     this.status = status;
     this.mpCode = body?.error || body?.code || null; // sin tokens ni datos del pagador
+    this.mpMessage = typeof body?.message === 'string' ? body.message.slice(0, 200) : null;
   }
 }
 
