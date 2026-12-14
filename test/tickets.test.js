@@ -14,7 +14,7 @@ const { qrFor, readQr, WINDOW_MS } = require('../src/rules/ticketQr');
 const mp = require('../src/services/mercadoPago');
 const svc = require('../src/services/tickets.service');
 const { artistMetrics, eventSummary } = require('../src/rules/ticketMetrics');
-const { makeState, readState } = require('../src/controllers/payment.controller');
+const { makeState, readState, webhook } = require('../src/controllers/payment.controller');
 const Event = require('../src/models/event.model');
 const Order = require('../src/models/order.model');
 const Ticket = require('../src/models/ticket.model');
@@ -460,4 +460,16 @@ test('CA-23: si al tipo no le alcanza el cupo, se avisa cuál; y la reserva ató
   Event.findById = realFind;
   assert.equal(r2.body.code, 'SOLD_OUT');
   assert.equal(ev.ticketTypes[0].held, 0);
+});
+
+// ── Webhook ──────────────────────────────────────────────────────────────────
+test('webhook: avisos que no son de pago → 200 sin procesar; pago sin firma → 401', async () => {
+  const call = async (query, body = {}) => {
+    const r = { code: 200, status(c) { this.code = c; return this; }, json() { return this; }, sendStatus(c) { this.code = c; return this; } };
+    await webhook({ query, body, get: () => undefined }, r);
+    return r.code;
+  };
+  assert.equal(await call({ topic: 'merchant_order', id: '123' }), 200);
+  assert.equal(await call({ order: OR, topic: 'payment', id: '123' }), 200);
+  assert.equal(await call({ order: OR, type: 'payment', 'data.id': '123' }), 401);
 });

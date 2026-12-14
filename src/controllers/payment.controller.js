@@ -62,11 +62,13 @@ const disconnect = async (req, res) => {
 const webhook = async (req, res) => {
   const type = req.query.type || req.body?.type;
   const dataId = req.query['data.id'] || req.body?.data?.id;
+  // Mercado Pago también manda avisos que no usamos (formato IPN «topic=…», merchant_order).
+  // Se responden 200 sin hacer nada, para que no los reintente; solo un aviso de pago se firma y se procesa.
+  if (type !== 'payment' || !dataId || !OBJECT_ID.test(String(req.query.order || ''))) return res.sendStatus(200);
   const valid = mp.verifySignature({
     xSignature: req.get('x-signature'), xRequestId: req.get('x-request-id'), dataId,
   });
   if (!valid) return res.status(401).json({ success: false });
-  if (type !== 'payment' || !dataId || !OBJECT_ID.test(String(req.query.order || ''))) return res.sendStatus(200);
   try {
     const result = await svc.handlePaymentNotice(String(req.query.order), String(dataId));
     console.log('[entradas] aviso de pago', JSON.stringify({ order: req.query.order, result }));
