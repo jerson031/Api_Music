@@ -348,6 +348,7 @@ const getArtistEvents = async (req, res) => {
       .select('-flyer -geo')
       .sort({ createdAt: -1 })
       .lean();
+    await markFlyers(events);
 
     res.status(200).json({ success: true, events });
   } catch (error) {
@@ -460,10 +461,24 @@ const getNearbyEvents = async (req, res) => {
         .sort((x, y) => x.distanceMeters - y.distanceMeters);
     }
 
+    await markFlyers(nearbyEvents);
     res.status(200).json({ success: true, events: nearbyEvents });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
+};
+
+// Spec 027 G: las listas no traen el flyer (base64, pesa mucho), pero sí
+// `hasFlyer`, para que la app lo pida solo cuando existe.
+const markFlyers = async (events) => {
+  if (!events.length) return events;
+  const withFlyer = await Event.find({
+    _id: { $in: events.map((e) => e._id) },
+    flyer: { $nin: [null, ''] },
+  }).select('_id').lean();
+  const ids = new Set(withFlyer.map((e) => String(e._id)));
+  for (const e of events) e.hasFlyer = ids.has(String(e._id));
+  return events;
 };
 
 // Fórmula Haversine para calcular distancia entre 2 coordenadas
