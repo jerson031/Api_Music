@@ -608,6 +608,7 @@ const listMine = (field) => async (req, res) => {
       .sort({ date: 1 })
       .limit(100)
       .lean();
+    await markFlyers(events); // 027 G
     res.status(200).json({ success: true, events });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -640,6 +641,7 @@ const getArtistPublic = async (req, res) => {
       Event.find({ artistId: uid, status: 'active' }).select(LIST_FIELDS).sort({ date: 1 }).lean(),
       Event.find({ artistId: uid, status: 'finished' }).select(LIST_FIELDS).sort({ date: -1 }).limit(PAST_LIMIT).lean(),
     ]);
+    await markFlyers([...upcoming, ...past]); // 027 G
 
     const { artisticName, artistType, genre, bio } = user.artistProfile;
     res.status(200).json({

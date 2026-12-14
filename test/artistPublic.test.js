@@ -21,6 +21,8 @@ beforeEach(() => {
     return q;
   };
 });
+// 027 G: la consulta de `hasFlyer` (por _id) no es una lista de eventos
+const lists = () => finds.filter((f) => !('_id' in f.filter));
 const res = () => ({ code: 0, body: null, status(x) { this.code = x; return this; }, json(j) { this.body = j; return this; } });
 const req = (uid = 'art1') => ({ params: { uid } });
 
@@ -42,12 +44,15 @@ test('próximos: vigentes por fecha; anteriores: finalizados, los 6 más recient
   assert.deepEqual(past.filter, { artistId: 'art1', status: 'finished' });
   assert.deepEqual(past.sort, { date: -1 });
   assert.equal(past.limit, 6);
-  for (const f of finds) { assert.match(f.select, /-flyer/); assert.match(f.select, /-attendees/); assert.match(f.select, /-savedBy/); }
+  const flyers = finds.find((f) => '_id' in f.filter);
+  assert.ok(flyers, 'marca hasFlyer');
+  assert.equal(flyers.select, '_id'); // nunca trae el flyer
+  for (const f of lists()) { assert.match(f.select, /-flyer/); assert.match(f.select, /-attendees/); assert.match(f.select, /-savedBy/); }
 });
 
 test('los cancelados nunca se piden (CA-08)', async () => {
   const r = res(); await c.getArtistPublic(req(), r);
-  assert.ok(finds.every((f) => f.filter.status !== 'cancelled' && typeof f.filter.status === 'string'));
+  assert.ok(lists().every((f) => f.filter.status !== 'cancelled' && typeof f.filter.status === 'string'));
 });
 
 test('no artista o cuenta eliminada → 404 NOT_FOUND (CA-07)', async () => {
